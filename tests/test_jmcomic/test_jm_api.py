@@ -106,3 +106,63 @@ class Test_Api(JmTestConfigurable):
             PartialDownloadFailedException,
             lambda: download_photo(182151, downloader=TestDownloader, check_exception=True)
         )
+
+    def test_multi_chapter_bd_aid_pname_no_empty_dir_issue_611(self):
+        """
+        source: https://github.com/hect0x7/JMComic-Crawler-Python/issues/611
+
+        多章节本子 1481850 使用 Bd_Aid_Pname 下载前 3 章（每章 1 张图）时，
+        不应按 episode_list 短名建出空文件夹，且 photo.save_path 与最终目录一致。
+        """
+        import tempfile
+
+        class LimitedDownloader(JmDownloader):
+            def do_filter(self, detail: DetailEntity):
+                if detail.is_album():
+                    return detail[0:3]
+                if detail.is_photo():
+                    return detail[0:1]
+                return super().do_filter(detail)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            option = self.new_option()
+            option.dir_rule = DirRule('Bd_Aid_Pname', tmp)
+            album, dler = download_album('1481850', option, downloader=LimitedDownloader)
+
+            album_dir = os.path.join(tmp, '1481850')
+            photos = list(dler.download_success_dict[album].keys())
+            self.assertEqual(len(photos), 3)
+
+            actual_dirs = sorted(d for d in os.listdir(album_dir) if os.path.isdir(os.path.join(album_dir, d)))
+            expected_dirs = sorted(
+                os.path.basename(os.path.normpath(option.decide_image_save_dir(p, ensure_exists=False)))
+                for p in photos
+            )
+            self.assertEqual(actual_dirs, expected_dirs)
+            for d in actual_dirs:
+                self.assertGreater(len(os.listdir(os.path.join(album_dir, d))), 0)
+            for p in photos:
+                self.assertEqual(fix_filepath(p.save_path), fix_filepath(option.decide_image_save_dir(p, ensure_exists=False)))
+
+    def test_duplicate_sort_album_preserves_all_episodes_issue_611(self):
+        """
+        source: https://github.com/hect0x7/JMComic-Crawler-Python/issues/611
+
+        真实本子 1307338 存在不同章节共用 sort=12（1422712、1421722），
+        验证双端解析不丢章，且 check_photo 后 Pindex 唯一连续、不撞目录。
+        """
+        album = self.client.get_album_detail('1307338')
+        ids = [str(ep[0]) for ep in album.episode_list]
+        self.assertIn('1422712', ids)
+        self.assertIn('1421722', ids)
+        self.assertEqual([ep[1] for ep in album.episode_list], [str(i) for i in range(1, len(album) + 1)])
+
+        idx_a = ids.index('1422712')
+        idx_b = ids.index('1421722')
+        photo_a, photo_b = album[idx_a], album[idx_b]
+        self.client.check_photo(photo_a)
+        self.client.check_photo(photo_b)
+        self.assertEqual(photo_a.index, idx_a + 1)
+        self.assertEqual(photo_b.index, idx_b + 1)
+        self.assertNotEqual(photo_a.album_index, photo_b.album_index)
+
